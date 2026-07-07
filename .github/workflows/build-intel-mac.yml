@@ -24,13 +24,11 @@ jobs:
   check:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
       actions: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       build: ${{ steps.tag.outputs.build }}
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - name: Keep scheduled workflow enabled
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -54,13 +52,6 @@ jobs:
             echo "Will build $TAG"
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Push upstream tag to fork
-        if: steps.tag.outputs.build == 'true'
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          git fetch "https://github.com/$UPSTREAM" "refs/tags/$TAG:refs/tags/$TAG"
-          git push origin "refs/tags/$TAG"
 
   build:
     needs: check
@@ -98,9 +89,10 @@ jobs:
             echo "Rebuild of [jdx/hk $TAG](https://github.com/$UPSTREAM/releases/tag/$TAG) with an added \`x86_64-apple-darwin\` binary (unsigned, ad-hoc codesigned)."
             echo
             echo "All other assets are mirrored unmodified from the upstream release; see the upstream release notes for changes."
+            echo
+            echo "Note: this fork's release tag does not point at the upstream sources (the GITHUB_TOKEN cannot push upstream tags containing workflow files); the binaries are built from the upstream tag."
           } > notes.md
           gh release create "$TAG" -R "${{ github.repository }}" \
             --title "$TAG" \
             --notes-file notes.md \
-            --verify-tag \
             dist/*
