@@ -1,0 +1,106 @@
+name: build-intel-mac
+
+# Rebuilds upstream jdx/hk releases with an added x86_64-apple-darwin binary,
+# which upstream does not provide. Runs daily and can be dispatched manually
+# (optionally for a specific tag). The fork's main branch is never synced with
+# upstream; the build checks out the upstream tag directly.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tag to build (e.g. v1.50.0); defaults to latest upstream release"
+        required: false
+        type: string
+
+permissions: {}
+
+env:
+  UPSTREAM: jdx/hk
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      build: ${{ steps.tag.outputs.build }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Keep scheduled workflow enabled
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/build-intel-mac.yml/enable"
+      - name: Determine tag to build
+        id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n "$INPUT_VERSION" ]]; then
+            TAG="$INPUT_VERSION"
+          else
+            TAG="$(gh release view -R "$UPSTREAM" --json tagName --jq .tagName)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists in ${{ github.repository }}, nothing to do"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Will build $TAG"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Push upstream tag to fork
+        if: steps.tag.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          git fetch "https://github.com/$UPSTREAM" "refs/tags/$TAG:refs/tags/$TAG"
+          git push origin "refs/tags/$TAG"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: macos-15-intel
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: jdx/hk
+          ref: ${{ needs.check.outputs.tag }}
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build
+        run: cargo +stable build --profile serious --features git2/vendored-libgit2,git2/vendored-openssl
+      - name: Package
+        run: |
+          ./target/serious/hk --version
+          codesign -s - target/serious/hk
+          mkdir -p dist
+          tar czf dist/hk-x86_64-apple-darwin.tar.gz -C target/serious hk
+      - name: Mirror upstream binary assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "$TAG" -R "$UPSTREAM" -p 'hk-*' -D dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "Rebuild of [jdx/hk $TAG](https://github.com/$UPSTREAM/releases/tag/$TAG) with an added \`x86_64-apple-darwin\` binary (unsigned, ad-hoc codesigned)."
+            echo
+            echo "All other assets are mirrored unmodified from the upstream release; see the upstream release notes for changes."
+          } > notes.md
+          gh release create "$TAG" -R "${{ github.repository }}" \
+            --title "$TAG" \
+            --notes-file notes.md \
+            --verify-tag \
+            dist/*
