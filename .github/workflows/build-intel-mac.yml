@@ -66,6 +66,7 @@ jobs:
         with:
           repository: jdx/hk
           ref: ${{ needs.check.outputs.tag }}
+          submodules: recursive
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal
